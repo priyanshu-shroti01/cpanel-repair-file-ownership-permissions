@@ -1,0 +1,31 @@
+# Repair File Ownership & Permissions - sudoers policy
+#
+# Installed by installer.sh at /etc/sudoers.d/repairfileownership.
+# Do not edit by hand; re-run the installer to regenerate this file if the
+# detected PHP binary or install path changes. installer.sh always
+# validates this file with `visudo -c` before activating it.
+#
+# This grants EVERY local account permission to run exactly one command,
+# non-interactively, as root: the repair worker below. The worker script
+# is the real security boundary -- it independently re-derives the calling
+# user from the SUDO_USER environment variable (set by sudo itself and not
+# attacker-controllable), looks up that user's home directory via the
+# system password database, and refuses to touch anything outside it.
+# No caller-supplied filesystem path is ever passed across this privilege
+# boundary -- only a random, format-validated job id is. The worker also
+# only ever applies a hardcoded owner (the calling user's own uid/gid) and
+# hardcoded modes (0755 for directories, 0644 for files). It never accepts
+# a caller-supplied uid, gid, or mode.
+#
+# env_reset is intentionally left ON (the secure default): sudo always
+# exports SUDO_USER/SUDO_UID/SUDO_GID regardless of env_reset, which is all
+# the worker relies on. Only the tty requirement is relaxed, since cpsrvd
+# invokes this command with no controlling terminal.
+#
+# See docs/SECURITY.md for the full threat model and rationale.
+
+Cmnd_Alias REPAIRFILEOWNERSHIP_WORKER = __PHP_BIN__ __WORKER_PATH__ *
+
+Defaults!REPAIRFILEOWNERSHIP_WORKER !requiretty
+
+ALL ALL=(root) NOPASSWD: REPAIRFILEOWNERSHIP_WORKER
