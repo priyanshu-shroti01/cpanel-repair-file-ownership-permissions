@@ -1,0 +1,20 @@
+<?php
+
+declare(strict_types=1);
+
+/**
+ * Runtime configuration template.
+ *
+ * installer.sh generates the real config/runtime.php from this template
+ * at install time, filling in the sudo binary, PHP binary, and worker
+ * script paths it actually detected on this server. Those same paths are
+ * baked into the Cmnd_Alias in the generated /etc/sudoers.d/repairfileownership
+ * file, so the two must always be produced together, by the installer, on
+ * the same run -- never edit config/runtime.php by hand.
+ */
+
+return [
+    'sudoBin' => '__SUDO_BIN__',
+    'phpBin' => '__PHP_BIN__',
+    'workerPath' => '__WORKER_PATH__',
+];

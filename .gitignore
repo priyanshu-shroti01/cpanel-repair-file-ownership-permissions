@@ -1,0 +1,34 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# PHP
+vendor/
+composer.lock
+*.cache
+
+# Logs / runtime data (never ship real customer data)
+*.log
+/var/
+/tmp/
+*.pid
+
+# Packaging output
+/build/
+/dist/
+*.tar.gz
+*.zip
+
+# Local test artifacts
+/.phpunit.result.cache
+/coverage/
+
+# Generated at install time by installer.sh -- never commit real paths
+src/app/config/runtime.php

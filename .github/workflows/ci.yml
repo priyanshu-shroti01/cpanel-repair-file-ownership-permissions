@@ -1,0 +1,95 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: ['**']
+  workflow_dispatch:
+
+jobs:
+  php-lint:
+    name: PHP lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.1'
+          extensions: posix
+          coverage: none
+
+      - name: Lint all PHP files
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r -d '' file; do
+            if ! php -l "$file"; then
+              status=1
+            fi
+          done < <(find . -name '*.php' -not -path './.git/*' -print0)
+          exit "$status"
+
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: '.'
+          severity: warning
+
+  json-validate:
+    name: Validate JSON
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate every .json file
+        run: |
+          set -euo pipefail
+          status=0
+          while IFS= read -r -d '' file; do
+            echo "Validating $file"
+            if ! python3 -m json.tool "$file" > /dev/null; then
+              status=1
+            fi
+          done < <(find . -name '*.json' -not -path './.git/*' -print0)
+          exit "$status"
+
+  installer-validate:
+    name: Validate installer & uninstaller
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Syntax-check shell scripts
+        run: |
+          set -euo pipefail
+          bash -n installer.sh
+          bash -n uninstall.sh
+
+      - name: Confirm installer refuses to run as non-root
+        run: |
+          set -euo pipefail
+          if bash installer.sh > /tmp/out.log 2>&1; then
+            echo "Installer should have failed for a non-root user"
+            cat /tmp/out.log
+            exit 1
+          fi
+          grep -qi "root" /tmp/out.log
+
+      - name: Confirm every referenced template file exists
+        run: |
+          set -euo pipefail
+          test -f src/conf/repairfileownership.conf
+          test -f src/sudoers/repairfileownership.sudoers
+          test -f src/worker/repair-worker.php
+          test -f src/app/config/runtime.php.dist
+          test -f src/app/index.php
+          test -f install.json
