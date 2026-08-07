@@ -262,8 +262,11 @@ final class FileScanner
 
     /**
      * Read a page of issues previously recorded for a scan, optionally
-     * filtered by type. Reads are streamed line-by-line so this stays
-     * cheap even when a scan logged tens of thousands of issues.
+     * filtered by type, in the client-safe shape (Issue::toArray() --
+     * relative path and id only, never the absolute filesystem path
+     * that the on-disk log itself stores). Reads are streamed
+     * line-by-line so this stays cheap even when a scan logged tens of
+     * thousands of issues.
      *
      * @return array<int,array<string,mixed>>
      */
@@ -297,7 +300,7 @@ final class FileScanner
                 $skipped++;
                 continue;
             }
-            $results[] = $data;
+            $results[] = Issue::fromArray($data)->toArray();
             if (count($results) >= $limit) {
                 break;
             }
