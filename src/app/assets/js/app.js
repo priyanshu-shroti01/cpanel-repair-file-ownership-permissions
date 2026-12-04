@@ -112,6 +112,7 @@
       resetResults(true);
       loadIssues(true);
       refreshSummaryFromLastProgress();
+      el('rfop-repair-all').disabled = !lastProgress || (lastProgress.ownershipIssues + lastProgress.permissionIssues) === 0;
     }, 400);
   }
 
@@ -167,6 +168,7 @@
       var row = document.createElement('div');
       row.className = 'rfop-issue';
       row.dataset.id = issue.id;
+      row.dataset.key = issue.type + '\u0000' + issue.path;
       row.setAttribute('role', 'listitem');
 
       var checkbox = document.createElement('input');
@@ -249,11 +251,13 @@
 
     api(repairUrl, { scanId: state.scanId, mode: 'selected', ids: ids })
       .then(function (data) {
-        // The worker preserves item order relative to the ids[] we sent.
-        ids.forEach(function (id, idx) {
+        // Match results to rows by type and path: the worker reorders items
+        // (ownership before permission), so positions do not line up.
+        var outcome = {};
+        (data.items || []).forEach(function (item) { outcome[item.type + '\u0000' + item.path] = !!item.ok; });
+        ids.forEach(function (id) {
           var row = singleRow || document.querySelector('.rfop-issue[data-id="' + cssEscape(id) + '"]');
-          var item = (data.items || [])[idx];
-          markRowResult(row, !!(item && item.ok));
+          markRowResult(row, !!(row && outcome[row.dataset.key]));
           state.selected.delete(id);
         });
 
@@ -277,12 +281,14 @@
     var permission = parseInt(permissionEl.textContent.replace(/,/g, ''), 10) || 0;
     var healthy = parseInt(healthyEl.textContent.replace(/,/g, ''), 10) || 0;
 
+    var healedPaths = {};
     (result.items || []).forEach(function (item) {
       if (!item.ok) { return; }
       if (item.type === 'ownership' && ownership > 0) { ownership--; }
       if (item.type === 'permission' && permission > 0) { permission--; }
-      healthy++;
+      healedPaths[item.path] = true; // one entry can have both kinds of issue
     });
+    healthy += Object.keys(healedPaths).length;
 
     ownershipEl.textContent = ownership.toLocaleString();
     permissionEl.textContent = permission.toLocaleString();
@@ -316,9 +322,10 @@
           if (count === 0) {
             btn.disabled = false;
             btn.textContent = originalText;
-            toast(totalRepaired + ' item(s) repaired' + (totalFailed ? ', ' + totalFailed + ' failed' : '') + '.', totalFailed ? 'error' : 'success');
-            resetResults(true);
-            loadIssues(true);
+            toast(totalRepaired + ' item(s) repaired' + (totalFailed ? ', ' + totalFailed + ' failed' : '') + '. Checking again…', totalFailed ? 'error' : 'success');
+            // The scan log still lists what was found before the repair, so
+            // scan again to show the account as it is now.
+            startScan();
             return;
           }
 

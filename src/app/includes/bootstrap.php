@@ -97,6 +97,18 @@ if (session_status() !== PHP_SESSION_ACTIVE) {
         'samesite' => 'Strict',
     ]);
     session_name('RFOP_SESSID');
+    // Keep sessions in the plugin's own folder. cPanel's default is ~/tmp,
+    // which is often one of the root-owned folders this tool exists to
+    // repair; without a session the CSRF check fails and nothing can run.
+    $rfopSessionDir = $GLOBALS['rfop_home'] . '/.repairfileownership/sessions';
+    if (!is_dir($rfopSessionDir)) {
+        @mkdir($rfopSessionDir, 0700, true);
+    }
+    if (is_dir($rfopSessionDir) && is_writable($rfopSessionDir)) {
+        session_save_path($rfopSessionDir);
+        ini_set('session.gc_probability', '1');
+        ini_set('session.gc_divisor', '100');
+    }
     session_start();
 }
 

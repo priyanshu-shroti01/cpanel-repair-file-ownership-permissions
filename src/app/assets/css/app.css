@@ -87,6 +87,10 @@ code {
   font-size: 12.5px;
 }
 
+/* Elements hidden with the hidden attribute must stay hidden even when a
+   class such as .rfop-btn sets display. */
+#rfop-app [hidden] { display: none !important; }
+
 .rfop-btn {
   display: inline-flex;
   align-items: center;

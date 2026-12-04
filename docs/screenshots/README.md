@@ -1,11 +1,10 @@
 # Screenshots
 
-Placeholders for documentation screenshots. Add the following images here
-and they will render in the project README:
+Taken on a live cPanel & WHM 11.138 server (AlmaLinux 9) with a test
+account:
 
-- `home.png` — the "Scan My Account" landing screen
-- `scanning.png` — live scan progress
-- `results.png` — ownership/permission issue list with Repair buttons
-- `history.png` — scan/repair history table
+- `home.png` — the "Scan My Account" screen with recent activity
+- `results.png` — the issue list after a scan, with Repair buttons
+- `repaired.png` — the account after Repair All and the automatic rescan
 
 Recommended size: 1200px wide, PNG, light theme.

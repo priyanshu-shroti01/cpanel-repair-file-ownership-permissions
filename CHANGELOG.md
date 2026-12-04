@@ -34,11 +34,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The worker's exit code was lost on PHP before 8.3, so every repair was
   reported as failed.
 - ShellCheck warning SC2337 in `installer.sh`.
+- The app kept its PHP session in `~/tmp`, cPanel's default. When `~/tmp`
+  was one of the root-owned folders the tool exists to repair, the CSRF
+  check failed and no scan could start. Sessions now live in
+  `~/.repairfileownership/sessions`.
+- After Repair All the list still showed every issue from the old scan;
+  it now scans again automatically.
+- Single-item repairs matched results to rows by position, which broke
+  once the worker started repairing ownership first; they now match by
+  type and path.
+- The Healthy counter counted an entry twice when it had both an
+  ownership and a permission issue.
+- "Load more" showed when there was nothing more to load, and Repair All
+  stayed enabled with no issues left.
 
 ### Added
 
 - Container integration tests (`tests/integration/`) covering the attacks
   above and a full scan and repair, run in CI.
+- Screenshots from a live cPanel & WHM install.
 
 ## [1.0.0] - 2026-08-04
 

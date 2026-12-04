@@ -35,11 +35,12 @@ through a scoped `sudo` rule, never a shell, never a client-supplied path
 
 ## Screenshots
 
-*(see [`docs/screenshots/`](docs/screenshots/); screenshots will be added after the first install on a live cPanel server)*
+From a live cPanel & WHM 11.138 server (AlmaLinux 9), signed in as a test
+account with typical restore damage planted in it:
 
-| Home | Results |
-|---|---|
-| `docs/screenshots/home.png` | `docs/screenshots/results.png` |
+| Home | Scan results | After Repair All |
+|---|---|---|
+| ![Home screen](docs/screenshots/home.png) | ![Scan results: 5 ownership and 4 permission issues](docs/screenshots/results.png) | ![After Repair All: no issues left](docs/screenshots/repaired.png) |
 
 ## Features
 
@@ -161,7 +162,10 @@ docker build -t rfop-test tests/integration
 docker run --rm -v "$PWD:/src:ro" rfop-test bash /src/tests/integration/run.sh
 ```
 
-CI runs it on every push.
+CI runs it on every push. The plugin has also been installed on a live
+cPanel & WHM server and run end to end through cPanel itself: login, scan,
+single-item repair, Repair All and rescan, with the root worker reached
+through cpsrvd and sudo.
 
 ## Security model
 
