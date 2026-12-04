@@ -5,17 +5,18 @@
 # detected PHP binary or install path changes. installer.sh always
 # validates this file with `visudo -c` before activating it.
 #
-# This grants EVERY local account permission to run exactly one command,
-# non-interactively, as root: the repair worker below. The worker script
-# is the real security boundary -- it independently re-derives the calling
-# user from the SUDO_USER environment variable (set by sudo itself and not
-# attacker-controllable), looks up that user's home directory via the
-# system password database, and refuses to touch anything outside it.
-# No caller-supplied filesystem path is ever passed across this privilege
-# boundary -- only a random, format-validated job id is. The worker also
-# only ever applies a hardcoded owner (the calling user's own uid/gid) and
-# hardcoded modes (0755 for directories, 0644 for files). It never accepts
-# a caller-supplied uid, gid, or mode.
+# This lets every local account run exactly one command (listed without a
+# trailing wildcard, so sudo refuses any extra argument),
+# non-interactively, as root: the repair worker below. sudoers
+# cannot name "cPanel accounts only", so the worker enforces that itself:
+# it refuses any caller that has no /var/cpanel/users entry, is root, or is
+# a system account. The worker is the real security boundary. It takes the
+# calling account from SUDO_USER (set by sudo itself), reads its job on
+# standard input, writes its result to standard output, never follows a
+# link inside the account's home, and only ever applies the account's own
+# uid, its own group (or the cPanel service groups mail/nobody where cPanel
+# put them) and fixed modes. It never accepts a caller-supplied uid, gid,
+# mode or file location.
 #
 # env_reset is intentionally left ON (the secure default): sudo always
 # exports SUDO_USER/SUDO_UID/SUDO_GID regardless of env_reset, which is all
@@ -24,7 +25,7 @@
 #
 # See docs/SECURITY.md for the full threat model and rationale.
 
-Cmnd_Alias REPAIRFILEOWNERSHIP_WORKER = __PHP_BIN__ __WORKER_PATH__ *
+Cmnd_Alias REPAIRFILEOWNERSHIP_WORKER = __PHP_BIN__ __WORKER_PATH__
 
 Defaults!REPAIRFILEOWNERSHIP_WORKER !requiretty
 

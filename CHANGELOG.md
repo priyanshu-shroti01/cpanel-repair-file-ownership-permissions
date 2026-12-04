@@ -5,6 +5,41 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- Fixed a local root escalation: the root worker wrote its result file
+  into the account's home and followed a link there, so any account could
+  take ownership of a system file such as `/etc/passwd`. The job now goes
+  to the worker on standard input and the result comes back on standard
+  output; the worker never writes inside the home.
+- Fixed a race in the root worker: it checked a path and then changed it
+  by path, so swapping a folder for a link in between let an account take
+  over a system file. The worker now walks each path one verified folder
+  at a time, changes ownership with `lchown()`/`lchgrp()`, changes modes
+  with the account's own effective uid, refuses hard-linked files and
+  refuses to run without `fs.protected_hardlinks`.
+- The worker now refuses callers that are not cPanel accounts, and the
+  sudo rule allows exactly one command line with no extra arguments.
+- Scan results no longer send absolute filesystem paths to the browser.
+
+### Fixed
+
+- Repairs no longer break cPanel's own layout: the cPanel service groups
+  `mail` and `nobody` are accepted and kept, setgid folders are not
+  flagged, and LiteSpeed's `lscache` and CloudLinux's `.cagefs` are
+  skipped.
+- World-writable executables are repaired to `0755` instead of `0644`.
+- The worker's exit code was lost on PHP before 8.3, so every repair was
+  reported as failed.
+- ShellCheck warning SC2337 in `installer.sh`.
+
+### Added
+
+- Container integration tests (`tests/integration/`) covering the attacks
+  above and a full scan and repair, run in CI.
+
 ## [1.0.0] - 2026-08-04
 
 ### Added

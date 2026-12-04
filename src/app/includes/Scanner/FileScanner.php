@@ -33,11 +33,21 @@ final class FileScanner
     private const MAX_ENTRIES_PER_CALL = 4000;
     private const TIME_BUDGET_SECONDS = 3.0;
     private const EXCLUDED_DIR_NAME = '.repairfileownership';
+    /**
+     * Top-level folders managed by the server rather than the account
+     * (LiteSpeed's cache is owned by "nobody" on purpose; .cagefs belongs
+     * to CloudLinux). Never scanned, and the repair worker refuses them.
+     */
+    private const EXCLUDED_TOP_DIRS = [self::EXCLUDED_DIR_NAME, 'lscache', '.cagefs'];
+    /** cPanel service groups that legitimately own some account files. */
+    private const SERVICE_GROUPS = ['mail', 'nobody'];
 
     private string $home;
     private string $user;
     private int $expectedUid;
     private int $expectedGid;
+    /** @var int[] */
+    private array $serviceGids = [];
     private string $sessionDir;
 
     public function __construct(string $home, string $user)
@@ -51,6 +61,12 @@ final class FileScanner
         }
         $this->expectedUid = (int) $info['uid'];
         $this->expectedGid = (int) $info['gid'];
+        foreach (self::SERVICE_GROUPS as $groupName) {
+            $group = posix_getgrnam($groupName);
+            if ($group !== false) {
+                $this->serviceGids[] = (int) $group['gid'];
+            }
+        }
 
         $this->sessionDir = $this->home . '/' . self::EXCLUDED_DIR_NAME . '/scans';
         if (!is_dir($this->sessionDir) && !mkdir($this->sessionDir, 0700, true) && !is_dir($this->sessionDir)) {
@@ -179,19 +195,23 @@ final class FileScanner
         $isDir = ($stat['mode'] & 0170000) === 0040000;
 
         if ($isDir) {
-            $excluded = $name === self::EXCLUDED_DIR_NAME && $dir === $this->home;
-            if (!$excluded) {
-                $state['pendingDirs'][] = $path;
+            if ($dir === $this->home && in_array($name, self::EXCLUDED_TOP_DIRS, true)) {
+                return;
             }
+            $state['pendingDirs'][] = $path;
         }
 
         $state['scanned']++;
 
         $hasIssue = false;
 
-        if ((int) $stat['uid'] !== $this->expectedUid || (int) $stat['gid'] !== $this->expectedGid) {
+        // These rules must match rfop_ownership_target() and
+        // rfop_permission_target() in src/worker/repair-worker.php.
+        $gid = (int) $stat['gid'];
+        $groupOk = $gid === $this->expectedGid || in_array($gid, $this->serviceGids, true);
+        if ((int) $stat['uid'] !== $this->expectedUid || !$groupOk) {
             $currentOwner = $this->userNameFor((int) $stat['uid']);
-            $currentGroup = $this->groupNameFor((int) $stat['gid']);
+            $currentGroup = $this->groupNameFor($gid);
             $issue = Issue::ownership(
                 $path,
                 $relative,
@@ -199,7 +219,7 @@ final class FileScanner
                 $currentOwner,
                 $this->user,
                 $currentGroup,
-                $this->user
+                $groupOk ? (string) $currentGroup : $this->user
             );
             fwrite($issuesHandle, json_encode($issue->toLogArray(), JSON_UNESCAPED_SLASHES) . "\n");
             $state['ownershipIssues']++;
@@ -207,10 +227,12 @@ final class FileScanner
         }
 
         $isWorldWritable = ($mode & 0002) !== 0;
-        $hasSpecialBits = $specialBits !== 0;
-        if ($isWorldWritable || $mode === 0777 || $mode === 0666 || $hasSpecialBits) {
-            $expected = $isDir ? '755' : '644';
-            $currentDisplay = $hasSpecialBits
+        // setuid/setgid on a file, or setuid on a folder, is never right in
+        // a hosting account; a setgid folder (group inheritance) is fine.
+        $hasBadSpecialBits = $isDir ? ($specialBits & 04000) !== 0 : ($specialBits & 06000) !== 0;
+        if ($isWorldWritable || $hasBadSpecialBits) {
+            $expected = $isDir || ($mode & 0111) !== 0 ? '755' : '644';
+            $currentDisplay = $specialBits !== 0
                 ? sprintf('%04o', $mode | $specialBits)
                 : sprintf('%03o', $mode);
             $issue = Issue::permission(
@@ -262,8 +284,10 @@ final class FileScanner
 
     /**
      * Read a page of issues previously recorded for a scan, optionally
-     * filtered by type. Reads are streamed line-by-line so this stays
-     * cheap even when a scan logged tens of thousands of issues.
+     * filtered by type, in the client-safe shape (Issue::toArray():
+     * relative path and id only, never the absolute filesystem path that
+     * the on-disk log itself stores). Reads are streamed line-by-line so
+     * this stays cheap even when a scan logged tens of thousands of issues.
      *
      * @return array<int,array<string,mixed>>
      */
@@ -297,7 +321,7 @@ final class FileScanner
                 $skipped++;
                 continue;
             }
-            $results[] = $data;
+            $results[] = Issue::fromArray($data)->toArray();
             if (count($results) >= $limit) {
                 break;
             }

@@ -130,11 +130,21 @@ detect_php() {
   done
   [[ -n "$PHP_BIN" ]] || fail "No PHP CLI binary was found. Install php-cli and re-run this installer."
 
-  if ! "$PHP_BIN" -m 2>/dev/null | grep -qi '^posix$'; then
+  if ! grep -qix 'posix' <<<"$("$PHP_BIN" -m 2>/dev/null)"; then
     fail "The PHP binary at $PHP_BIN is missing the posix extension, which this plugin requires."
   fi
 
   ok "Using PHP CLI: $PHP_BIN"
+}
+
+check_kernel_protections() {
+  step "Kernel link protections"
+  # The repair worker refuses to run without this: it stops an account from
+  # hard linking a system file into its home and having it handed over.
+  if [[ "$(cat /proc/sys/fs/protected_hardlinks 2>/dev/null)" != "1" ]]; then
+    fail "fs.protected_hardlinks is not 1. Enable it (sysctl -w fs.protected_hardlinks=1, and persist it in /etc/sysctl.d) and re-run."
+  fi
+  ok "fs.protected_hardlinks = 1"
 }
 
 detect_sudo() {
@@ -325,6 +335,7 @@ main() {
   detect_cpanel
   detect_os
   detect_php
+  check_kernel_protections
   detect_sudo
   install_files
   generate_runtime_config

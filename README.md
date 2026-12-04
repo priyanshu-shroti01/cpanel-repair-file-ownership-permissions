@@ -35,7 +35,7 @@ through a scoped `sudo` rule, never a shell, never a client-supplied path
 
 ## Screenshots
 
-*(see [`docs/screenshots/`](docs/screenshots/) — add real screenshots after installing on a test server)*
+*(see [`docs/screenshots/`](docs/screenshots/); screenshots will be added after the first install on a live cPanel server)*
 
 | Home | Results |
 |---|---|
@@ -45,8 +45,10 @@ through a scoped `sudo` rule, never a shell, never a client-supplied path
 
 - **Scan My Account** — walks only `/home/<you>`, nothing else, and shows
   live progress. Handles accounts from 100 files to 500,000+ files.
-- **Detects**: wrong owner, wrong group, `777`, `666`, world-writable
-  files/directories, and stray setuid/setgid bits.
+- **Detects**: wrong owner, wrong group, world-writable files and
+  directories (`777`, `666`, ...), and stray setuid/setgid bits. Knows
+  cPanel's own layout: `public_html` in group `nobody`, mail files in
+  group `mail`, setgid folders and LiteSpeed's `lscache` are left alone.
 - **Repair Selected** or **Repair All** — never a blind, blanket
   `chmod -R`/`chown -R`. Only the specific entries the scan flagged are
   touched.
@@ -69,6 +71,8 @@ through a scoped `sudo` rule, never a shell, never a client-supplied path
 - PHP CLI with the `posix` extension (already present on virtually all
   cPanel servers)
 - `sudo` installed (standard on all supported distributions)
+- The kernel setting `fs.protected_hardlinks = 1` (the default on every
+  supported distribution; the installer checks it)
 - Root SSH access to install
 
 ## Installation
@@ -83,7 +87,7 @@ The installer will:
 
 1. Verify it is running as root
 2. Detect cPanel & WHM and the OS
-3. Locate a PHP CLI binary and `sudo`
+3. Locate a PHP CLI binary and `sudo`, and check `fs.protected_hardlinks`
 4. Install the application under
    `/usr/local/cpanel/base/3rdparty/repairfileownership`
 5. Install the privileged repair worker to `/opt/repairfileownership/worker`
@@ -118,28 +122,54 @@ since it belongs to the account, not to the installation.
 1. **Scan** — runs as the authenticated cPanel account. Walks the home
    directory iteratively (never recursively) in small, time-boxed chunks
    so it never hits PHP's execution time limit, no matter how large the
-   account is. Flags any file/directory whose owner or group isn't the
-   account's own, and any entry with `777`, `666`, world-writable bits,
-   or stray setuid/setgid bits.
+   account is. Flags any file/directory not owned by the account, or in
+   a group other than the account's own or a cPanel service group
+   (`mail`, `nobody`), and any world-writable entry or stray
+   setuid/setgid bit.
 2. **Review** — shows counts (Ownership Issues / Permission Issues /
    Healthy Files) and a filterable, paginated list with a **Repair**
    button per item, plus **Repair Selected** and **Repair All**.
-3. **Repair** — anything the account already owns is fixed directly.
-   Anything it doesn't (e.g. root-owned after a restore) is repaired
-   through a single-purpose, root-privileged worker invoked via a scoped
-   `sudo` rule that only ever applies the account's own uid/gid or the
-   hardcoded safe modes `0755`/`0644` — never a caller-supplied value.
+3. **Repair** — the selected entries are sent, on standard input, to a
+   single-purpose root worker invoked through a scoped `sudo` rule. It
+   walks each path one verified folder at a time, never follows a link,
+   and only ever applies the account's own uid, its own group (or
+   `mail`/`nobody` where cPanel put them) and fixed safe modes — never a
+   caller-supplied value.
    Full details: [`docs/SECURITY.md`](docs/SECURITY.md).
 
 See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full folder
 structure and component breakdown.
 
+## Testing
+
+`tests/integration/` installs the plugin with the real `installer.sh` into
+a disposable AlmaLinux 9 container with real `sudo`, using an account laid
+out like a real cPanel account, and then:
+
+- attacks the root worker as that account: arguments, path tricks,
+  swapping a folder for a link mid-repair and swapping the final entry for
+  a link to `/etc/shadow` (150,000 attempts each), and hard links;
+- checks `/etc/passwd` and `/etc/shadow` are untouched and that non-cPanel
+  system accounts are refused;
+- runs a full scan and repair through the app's own classes and checks it
+  finds exactly the planted problems, fixes all of them, leaves cPanel's
+  own owners, groups and modes alone, and never sends an absolute path to
+  the browser.
+
+```bash
+docker build -t rfop-test tests/integration
+docker run --rm -v "$PWD:/src:ro" rfop-test bash /src/tests/integration/run.sh
+```
+
+CI runs it on every push.
+
 ## Security model
 
 This plugin **never modifies anything outside the authenticated cPanel
 account's own home directory.** No user-supplied path is ever trusted,
-symlinks are never followed, every path is resolved with `realpath()`
-before use, and no shell ever parses untrusted input (`proc_open()` is
+links are never followed (the root worker walks each path folder by
+folder and checks every step, so swapping a folder for a link mid-repair
+does not work), and no shell ever parses untrusted input (`proc_open()` is
 always called with an argv array, never a command string). Read the full
 threat model in [`docs/SECURITY.md`](docs/SECURITY.md) before deploying
 to production.
@@ -158,15 +188,15 @@ account's own home directory, enforced at multiple independent layers
 **Will it run `chmod -R 777` or anything like that?**
 No. It never applies a permission recursively or blindly. Every change
 targets one specific file or directory that the scan already identified
-as broken, and only ever sets `0755` (directories) or `0644` (files).
+as broken, and only ever sets `0755` (folders and executable files) or
+`0644` (other files).
 
 **What if a file is supposed to be executable, like a cron script or a
 `cgi-bin` script?**
-The default policy is intentionally conservative (`0755`/`0644`) to match
-what the vast majority of web files need. If your application genuinely
-needs a different mode for a specific path, don't run the generic repair
-on it — the tool is meant to fix accidents, not replace deliberate,
-per-file configuration.
+It stays executable: a world-writable executable such as `777` becomes
+`0755`, not `0644`. Files that are not world-writable and have no stray
+setuid/setgid bit are never reported, so deliberate modes such as `0600`
+or `0750` are left alone.
 
 **Does this need root access to run?**
 The web UI runs as your own cPanel account, with no elevated privileges.

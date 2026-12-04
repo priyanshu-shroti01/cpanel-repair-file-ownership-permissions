@@ -119,16 +119,15 @@ arbitrary path.
    "Repair All") back to `Issue` objects via the scan's own log.
 2. Each issue's path is re-validated with `PathGuard` (defense in depth
    against a scan-to-repair TOCTOU window).
-3. `RepairClient` writes a minimal job file (`{path, type}` pairs only --
-   never a target uid/gid/mode) inside the account's own home directory,
-   then invokes the privileged worker through `ProcessRunner`.
+3. `RepairClient` builds a minimal job (`{path, type}` pairs only, paths
+   relative to the home, never a target uid/gid/mode) and passes it to the
+   privileged worker on standard input through `ProcessRunner`.
 4. The worker (running as root via sudo) re-validates everything from
-   scratch and performs the actual `chown`/`chmod`, writing a result file
-   back into the account's home directory (and `chown`-ing it back to the
-   account, since it was created as root).
-5. `RepairClient` reads the result, `HistoryStore` records a summary, and
-   `Logger` writes a detailed line -- all before the temporary job/result
-   files are deleted.
+   scratch, walks each path one verified folder at a time, performs the
+   `lchown`/`chmod`, and writes the result to standard output. It never
+   writes a file inside the account's home.
+5. `RepairClient` parses the result, `HistoryStore` records a summary, and
+   `Logger` writes a detailed line.
 
 ## Framework presets
 
@@ -137,9 +136,8 @@ arbitrary path.
 Node.js, or a generic PHP app, and surfaces the directories that
 application type typically needs to write to. Presets are purely
 informational/navigational -- they do not change the repair policy.
-Every path, preset-detected or not, is still repaired to the same
-`owner:group == the account's own user` / `0755` (directories) / `0644`
-(files) baseline described in `SECURITY.md`.
+Every path, preset-detected or not, is still repaired by the same
+ownership and permission rules described in `SECURITY.md`.
 
 ## Performance notes
 

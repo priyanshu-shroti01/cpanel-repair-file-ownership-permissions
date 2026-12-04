@@ -59,6 +59,7 @@ final class ProcessRunner
         $stdout = '';
         $stderr = '';
         $start = microtime(true);
+        $exitCode = -1;
 
         while (true) {
             $status = proc_get_status($process);
@@ -67,6 +68,9 @@ final class ProcessRunner
             $stderr .= (string) stream_get_contents($pipes[2]);
 
             if (!$status['running']) {
+                // Before PHP 8.3 the exit code is only reported here, once;
+                // proc_close() afterwards returns -1.
+                $exitCode = (int) $status['exitcode'];
                 break;
             }
 
@@ -86,7 +90,10 @@ final class ProcessRunner
 
         fclose($pipes[1]);
         fclose($pipes[2]);
-        $exitCode = proc_close($process);
+        $closeCode = proc_close($process);
+        if ($exitCode === -1) {
+            $exitCode = $closeCode;
+        }
 
         return [
             'exitCode' => $exitCode,

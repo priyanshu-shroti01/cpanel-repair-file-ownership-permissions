@@ -93,3 +93,16 @@ jobs:
           test -f src/app/config/runtime.php.dist
           test -f src/app/index.php
           test -f install.json
+
+  integration:
+    name: Integration (install, attack, scan and repair)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the AlmaLinux 9 test image
+        run: docker build -t rfop-test tests/integration
+
+      - name: Install the plugin, attack the root worker, scan and repair
+        run: docker run --rm -v "$PWD:/src:ro" rfop-test bash /src/tests/integration/run.sh

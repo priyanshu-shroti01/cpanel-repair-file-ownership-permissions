@@ -42,57 +42,67 @@ script.
         │  HTTPS, cPanel session + CSRF token
         ▼
  src/app/*  (PHP, runs as the authenticated account -- cpsrvd/service=cpanel)
-        │  scans/lists/repairs files the account already owns directly
+        │  scans the account's files and builds a job:
+        │  {path relative to home, type} pairs, nothing else
         │
-        │  for anything it cannot do itself, writes a job file INSIDE
-        │  the account's own home directory, then:
-        │
-        │      sudo -n <php> <worker> <job-id>
+        │      sudo -n <php> <worker>          job on stdin, result on stdout
         ▼
  src/worker/repair-worker.php  (root, via sudo, mode 0700 root:root)
-        │  re-derives the caller from $SUDO_USER (set by sudo, not
-        │  forgeable by the caller), re-resolves that user's home
-        │  directory from the system password database, re-validates
-        │  every path in the job file against it, and only ever applies
-        │  a hardcoded owner (that user's own uid/gid) or a hardcoded
-        │  mode (0755 dirs / 0644 files)
+        │  takes the caller from $SUDO_USER, requires a cPanel account,
+        │  walks each path one verified folder at a time, never follows
+        │  a link, and only ever applies the account's own uid, its own
+        │  group (or mail/nobody where cPanel put them) and fixed modes
         ▼
  audit log at /var/log/repairfileownership/audit.log (root-owned,
  outside any account's home, so it cannot be tampered with by the
  account it is auditing)
 ```
 
+### The threat this design is built around
+
+The account being repaired controls every file and folder in its home,
+and can rename, delete or replace any of them **while the root worker is
+running**. Anything the worker checks by path can be swapped for a link
+before the worker acts on it. So the worker never trusts a path it has
+checked; it only trusts directories it is standing in and entries it
+changes without following links.
+
 Key properties:
 
-- **No filesystem path ever crosses the privilege boundary as free-form
-  input controlled by an HTTP request.** The unprivileged tier passes the
-  privileged worker exactly one argument: a random 32-character hex job
-  id. The worker uses that id only to locate a JSON file inside the
-  *already-trusted* home directory it derived from `$SUDO_USER` -- never
-  from anything the browser sent.
+- **The worker shares no files with the account.** The job is read from
+  standard input and the result written to standard output. The worker
+  never creates, opens or writes a file inside the home, so there is no
+  file the account could replace with a link to a system file.
 - **The calling identity cannot be spoofed.** `SUDO_USER` is set by the
-  `sudo` binary itself based on the real UID of the process that invoked
-  it, not by an environment variable the caller can set. The sudoers rule
-  additionally requires `NOPASSWD` authentication to succeed for that
-  real account in the first place.
-- **The worker re-derives everything from first principles.** It does not
-  trust the job file for the target uid/gid or mode -- those are always
-  computed from `posix_getpwnam($SUDO_USER)` and a fresh `lstat()` of the
-  entry being repaired.
-- **Symlinks are never followed.** Both the scanner and the worker check
-  `is_link()` and skip symlinks entirely, so a symlink planted inside a
-  home directory that points outside it can never be used to escape
-  confinement.
-- **`realpath()` closes traversal and `..` tricks.** Every path is
-  resolved to its canonical, symlink-free form before the "is this inside
-  the home directory" check runs, and the check itself is a
-  separator-bounded prefix match (`/home/alice/` vs. `/home/alice-evil`
-  cannot collide).
-- **The client tier verifies the worker before ever invoking it.**
-  `RepairClient` refuses to shell out unless the on-disk worker script is
-  owned by root and not group/world-writable, so a misconfigured or
-  tampered install fails closed instead of silently running the wrong
-  code.
+  `sudo` binary itself from the real UID of the process that invoked it.
+  The worker also requires `/var/cpanel/users/<name>` to exist, a UID of
+  500 or more, and a home directory owned by that account, so system
+  accounts that can also reach the sudo rule are refused.
+- **Paths are walked, never resolved and then reused.** For each item the
+  worker `chdir()`s to the home, then into each folder in turn. Before
+  each step it `lstat()`s the entry (it must be a real folder, not a
+  link); after the step it checks that the current directory is that same
+  folder (device and inode). A folder swapped for a link in between is
+  detected and the item is refused. Paths must be relative, with no empty,
+  `.` or `..` parts.
+- **The final change never follows a link.** Ownership is changed with
+  `lchown()`/`lchgrp()`, which act on the entry itself. Modes are changed
+  with `chmod()` while the worker's effective uid/gid are the account's
+  own, so even if the entry is swapped for a link at the last moment, the
+  kernel only lets the change reach a file the account already owns.
+- **Hard links cannot smuggle in a system file.** The worker refuses to
+  run unless `fs.protected_hardlinks` is `1` (the installer checks this
+  too), which stops an account from hard linking a file it does not own.
+  It also refuses any regular file with more than one link.
+- **The worker re-derives everything.** The target uid/gid and mode are
+  always computed from `posix_getpwnam($SUDO_USER)` and a fresh `lstat()`,
+  never taken from the job.
+- **The sudo rule allows exactly one command line.** It names the PHP
+  binary and the worker with no wildcard, so sudo refuses any extra
+  argument.
+- **The client tier verifies the worker before invoking it.**
+  `RepairClient` refuses to run unless the worker script is owned by root
+  and not group/world-writable, so a tampered install fails closed.
 - **No shell parses untrusted input, ever.** All process execution uses
   `proc_open()` with an argv array (see `ProcessRunner`), which invokes
   `execve()` directly. There is no `shell_exec`, `system`, backticks, or
@@ -102,23 +112,29 @@ Key properties:
 
 The worker accepts exactly two operation types per job item:
 
-| type         | effect                                                        |
-|--------------|----------------------------------------------------------------|
-| `ownership`  | `chown()`/`chgrp()` to the calling account's own uid/gid only   |
-| `permission` | `chmod()` to `0755` (directories) or `0644` (files) only        |
+| type         | effect                                                                 |
+|--------------|-------------------------------------------------------------------------|
+| `ownership`  | owner set to the account; group set to the account's group, unless it is already the account's group or a cPanel service group (`mail`, `nobody`), which is kept |
+| `permission` | world-writable entries and stray setuid/setgid bits fixed: `0755` for folders and executable files, `0644` for other files |
+
+These rules match the scanner exactly, so nothing cPanel set up on
+purpose is reported or changed: `public_html` and `.htpasswds` stay group
+`nobody`, mail files under `etc/` stay group `mail`, setgid folders are
+left alone, and the server-managed `lscache` (LiteSpeed) and `.cagefs`
+(CloudLinux) folders are skipped entirely.
 
 It will refuse an item if:
-- the path is absolute, contains `..`, or fails to resolve with
-  `realpath()`
-- the resolved path is not strictly inside the calling account's home
-  directory
-- the resolved path is a symlink
-- the resolved entry is neither a regular file nor a directory (device
+- the path is absolute, or has an empty, `.` or `..` part
+- the path starts in `.repairfileownership`, `lscache` or `.cagefs`
+- any folder on the way is a link, or is swapped while the worker walks it
+- the entry is a link, or neither a regular file nor a folder (device
   nodes, sockets, FIFOs, etc. are never touched)
-- the job file itself is not owned by the calling account
+- the entry is a regular file with more than one hard link
+- a permission fix is asked for on an entry the account does not own
+  (ownership is always repaired first within a batch)
 - a batch exceeds 1,000 items
 
-It will never accept a caller-supplied uid, gid, or mode.
+It will never accept a caller-supplied uid, gid, mode or file location.
 
 ## Path confinement (`PathGuard`)
 
@@ -140,10 +156,12 @@ Several checks in this codebase are deliberately redundant with each
 other:
 
 - The unprivileged tier validates a path is inside the home directory
-  before ever writing it into a job file; the privileged worker validates
-  it again, independently, from scratch.
+  before putting it in a job; the privileged worker validates it again,
+  independently, from scratch.
 - The scanner never records a symlink as an issue; the worker also
-  refuses to act on a symlink even if one somehow appeared in a job file.
+  refuses to act on a symlink even if one appears in a job.
+- The scanner and the worker apply the same ownership and permission
+  rules, and the worker re-checks them against a fresh `lstat()`.
 - `RepairClient` checks the worker's on-disk ownership/permissions before
   every invocation, not just once at install time.
 

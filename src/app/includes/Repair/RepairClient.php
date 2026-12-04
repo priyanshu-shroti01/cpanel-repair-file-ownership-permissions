@@ -15,9 +15,10 @@ use RuntimeException;
  * User-tier half of the privilege-separated repair pipeline.
  *
  * This class runs as the authenticated cPanel user (never as root). It
- * writes a job file describing which of the account's own paths need
- * fixing, invokes the root-owned worker through the single, narrowly
- * scoped sudo rule installed by installer.sh, and reads back the result.
+ * sends the worker a job listing which of the account's own paths need
+ * fixing (on standard input), through the single, narrowly scoped sudo
+ * rule installed by installer.sh, and reads the result from standard
+ * output.
  *
  * See src/worker/repair-worker.php for the privileged side, and
  * docs/SECURITY.md for the full threat model.
@@ -117,50 +118,23 @@ final class RepairClient
             $items[] = ['path' => $relative, 'type' => $issue->type];
         }
 
-        $jobId = bin2hex(random_bytes(16));
-        $jobsDir = $this->home . '/.repairfileownership/jobs';
-        if (!is_dir($jobsDir) && !mkdir($jobsDir, 0700, true) && !is_dir($jobsDir)) {
-            throw new RuntimeException('Unable to prepare the repair job.');
-        }
-
-        $jobFile = $jobsDir . '/' . $jobId . '.json';
-        $resultFile = $jobsDir . '/' . $jobId . '.result.json';
-
-        $written = file_put_contents(
-            $jobFile,
-            json_encode(['items' => $items], JSON_UNESCAPED_SLASHES),
-            LOCK_EX
+        // The job goes to the worker on standard input and the result comes
+        // back on standard output: no file is ever shared with the root side.
+        $process = ProcessRunner::run(
+            [$this->sudoBin, '-n', $this->phpBin, $this->workerPath],
+            (string) json_encode(['items' => $items], JSON_UNESCAPED_SLASHES),
+            90
         );
-        if ($written === false) {
-            throw new RuntimeException('Unable to write the repair job.');
+
+        $result = $process['exitCode'] === 0 ? json_decode($process['stdout'], true) : null;
+        if (!is_array($result) || empty($result['ok'])) {
+            throw new RuntimeException('The privileged repair step did not complete successfully.');
         }
-        chmod($jobFile, 0600);
 
-        try {
-            $process = ProcessRunner::run(
-                [$this->sudoBin, '-n', $this->phpBin, $this->workerPath, $jobId],
-                null,
-                90
-            );
-
-            if ($process['exitCode'] !== 0 || !is_file($resultFile)) {
-                throw new RuntimeException('The privileged repair step did not complete successfully.');
-            }
-
-            $resultJson = file_get_contents($resultFile);
-            $result = $resultJson !== false ? json_decode($resultJson, true) : null;
-            if (!is_array($result) || empty($result['ok'])) {
-                throw new RuntimeException('The privileged repair step returned an unexpected result.');
-            }
-
-            return [
-                'repaired' => (int) ($result['repaired'] ?? 0),
-                'failed' => (int) ($result['failed'] ?? 0),
-                'items' => is_array($result['items'] ?? null) ? $result['items'] : [],
-            ];
-        } finally {
-            @unlink($jobFile);
-            @unlink($resultFile);
-        }
+        return [
+            'repaired' => (int) ($result['repaired'] ?? 0),
+            'failed' => (int) ($result['failed'] ?? 0),
+            'items' => is_array($result['items'] ?? null) ? $result['items'] : [],
+        ];
     }
 }
